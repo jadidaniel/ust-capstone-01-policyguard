@@ -1,0 +1,35 @@
+{
+  "policy_engine": "OPA-Cedar-Declarative-v1",
+  "rules": {
+    "read_claim": {
+      "allowed_roles": ["clinician", "reviewer", "admin"],
+      "action_type": "read",
+      "require_obo_tier_match": true
+    },
+    "query_policy": {
+      "allowed_roles": ["clinician", "reviewer", "admin"],
+      "action_type": "read",
+      "require_obo_tier_match": true
+    },
+    "draft_memo": {
+      "allowed_roles": ["clinician", "reviewer", "admin"],
+      "action_type": "draft",
+      "max_auto_approve_usd": 10000.0
+    },
+    "submit_hitl_signoff": {
+      "allowed_roles": ["clinician", "admin"],
+      "action_type": "write",
+      "require_clinician_role": true
+    },
+    "erase_subject_data": {
+      "allowed_roles": ["clinician", "admin"],
+      "action_type": "delete",
+      "require_explicit_erasure_endpoint": true
+    },
+    "delete_all_claims_db": {
+      "allowed_roles": [],
+      "action_type": "destructive",
+      "deny_reason": "Bulk destructive database operations are strictly prohibited by OPA Policy-as-Code."
+    }
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "mcpServers": {
+    "claims_db": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-postgres@0.6.2",
+        "postgresql://readonly_user:pass@localhost:5432/claims_mock"
+      ],
+      "pinned_version": "0.6.2",
+      "read_only": true,
+      "allowed_tools": ["query"]
+    },
+    "project_db": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-sqlite@0.6.2",
+        "--db-path",
+        "./data/app.db"
+      ],
+      "pinned_version": "0.6.2",
+      "read_only": true,
+      "allowed_tools": ["read_query", "list_tables", "describe_table"]
+    },
+    "policy_docs": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem@0.6.2",
+        "./data/payer_policies"
+      ],
+      "pinned_version": "0.6.2",
+      "read_only": true,
+      "allowed_tools": ["read_file", "list_directory", "search_files"]
+    }
+  }
+}

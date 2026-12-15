@@ -1,0 +1,26 @@
+# Environment secrets (never commit real keys!)
+.env
+.env.prod
+.env.local
+
+# Python cache & virtualenvs
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Local runtime databases & logs (auto-seeded from data/sample_claims.json)
+data/app.db
+*.db
+*.sqlite
+*.sqlite3
+data/chroma_db/
+logs/
+*.log
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/

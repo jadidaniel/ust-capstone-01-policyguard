@@ -1,0 +1,37 @@
+{
+  "mcpServers": {
+    "project_files": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem@0.6.2",
+        "D:/AIProjects/USTAIPOCProject"
+      ]
+    },
+    "project_db": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-sqlite@0.6.2",
+        "--db-path",
+        "D:/AIProjects/USTAIPOCProject/data/app.db"
+      ]
+    },
+    "claims_db": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-postgres@0.6.2",
+        "postgresql://readonly_user:pass@localhost:5432/claims_mock"
+      ]
+    },
+    "policy_docs": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem@0.6.2",
+        "D:/AIProjects/USTAIPOCProject/data/payer_policies"
+      ]
+    }
+  }
+}
