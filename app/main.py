@@ -1,0 +1,85 @@
+"""FastAPI gateway. Run: ``uvicorn app.main:app`` (set DEMO_MODE=1 for the offline demo router)."""
+
+from __future__ import annotations
+
+import logging
+import os
+from typing import Any
+
+from fastapi import Depends, FastAPI, Header, HTTPException
+from pydantic import BaseModel, Field
+
+from app.llm_router import LLMUnavailableError
+from app.service import AuthError, CopilotService, ForbiddenError
+
+# Show which provider answered (the router logs provider/latency only, never prompts or completions)
+logging.basicConfig(level=logging.WARNING, format="%(levelname)s:     %(name)s: %(message)s")
+logging.getLogger("policyguard").setLevel(logging.INFO)
+
+app = FastAPI(title="PolicyGuard Prior-Auth Copilot", version="1.0.0")
+_service: CopilotService | None = None
+
+
+def get_service() -> CopilotService:
+    global _service
+    if _service is None:
+        if os.getenv("DEMO_MODE") == "1":
+            from app.agents.demo_router import DemoRouter
+            router: Any = DemoRouter()
+        else:
+            from app.llm_router import LLMRouter
+            router = LLMRouter()
+        _service = CopilotService(router=router, audit_path=os.getenv("AUDIT_LOG_PATH", "data/audit/audit.jsonl"))
+    return _service
+
+
+def bearer(authorization: str = Header(default="")) -> str:
+    if not authorization.lower().startswith("bearer "):
+        raise HTTPException(401, "missing_bearer_token")
+    return authorization[7:]
+
+
+class TriageRequest(BaseModel):
+    claim: dict[str, Any]
+
+
+class SignOffRequest(BaseModel):
+    claim_id: str
+    decision: str = Field(pattern="^(approve|deny|request_info)$")
+    rationale: str = Field(min_length=3, max_length=2000)
+
+
+def _guard(fn):
+    try:
+        return fn()
+    except AuthError as e:
+        raise HTTPException(401, str(e))
+    except ForbiddenError as e:
+        raise HTTPException(403, str(e))
+    except LLMUnavailableError as e:  # both Claude and the Ollama fallback failed
+        raise HTTPException(503, {"error": "llm_unavailable", "claude": e.primary_error, "ollama": e.fallback_error})
+
+
+@app.get("/healthz")
+def healthz() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.post("/api/v1/triage")
+def triage(req: TriageRequest, token: str = Depends(bearer), svc: CopilotService = Depends(get_service)):
+    return _guard(lambda: svc.triage(token, req.claim))
+
+
+@app.post("/api/v1/signoff")
+def signoff(req: SignOffRequest, token: str = Depends(bearer), svc: CopilotService = Depends(get_service)):
+    return _guard(lambda: svc.sign_off(token, req.claim_id, req.decision, req.rationale))
+
+
+@app.post("/api/v1/smoke-test")
+def smoke(token: str = Depends(bearer), svc: CopilotService = Depends(get_service)):
+    """Verifies auth, the guardrail pipeline and which LLM provider answers (Claude vs fallback)."""
+    from app.service import ROOT
+    import json
+    claim = json.loads((ROOT / "data" / "fhir" / "sample_claim.json").read_text(encoding="utf-8"))
+    brief = _guard(lambda: svc.triage(token, claim))
+    return {"status": brief.get("status"), "provider": brief.get("provider"), "hitl": brief["requires_clinician_hitl"]}

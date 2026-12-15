@@ -1,0 +1,4 @@
+{"doc_id": "BCBS-MRI", "tenant": "payer-a", "plan_tier": null, "pages": [
+ {"page": 1, "text": "This policy governs prior authorization for advanced imaging. Prior authorization is required for all non-emergent MRI studies."},
+ {"page": 3, "text": "Lumbar spine MRI (CPT 72148) is medically necessary when conservative therapy has failed for at least six weeks. Conservative therapy includes physical therapy and anti-inflammatory medication. Red-flag symptoms waive the six week requirement."}
+]}

@@ -1,0 +1,11 @@
+fastapi
+uvicorn
+pydantic
+anthropic
+httpx
+streamlit
+duckdb
+pytest
+python-dotenv
+chromadb
+langgraph
