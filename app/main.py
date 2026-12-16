@@ -32,8 +32,14 @@ REDTEAM_PROBES_PATH = Path(__file__).resolve().parents[1] / "data" / "eval_suite
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    import logging
+
+    log = logging.getLogger("uvicorn.error")
+    log.info("Startup 1/3: Seeding SQLite/SQL claims database...")
     db.init_db_and_seed()
+    log.info("Startup 2/3: Indexing payer policies (pure_python_rag=%s)...", policy_store._use_pure_python)
     policy_store.ingest_policies()
+    log.info("Startup 3/3: Verifying pinned MCP manifest...")
     mcp_verifier.verify_mcp_manifest()
     yield
 

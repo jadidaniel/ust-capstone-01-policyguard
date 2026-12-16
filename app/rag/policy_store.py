@@ -8,23 +8,25 @@ and air-gapped with zero external HuggingFace/ONNX model downloads.
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
 import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
-import chromadb
 import yaml
-from chromadb.api.types import Documents, EmbeddingFunction, Embeddings
 
 from app.guardrails.l3_rag_memory import document_sanitiser, rebac_engine
 from app.models import PolicyChunk
 
+logger = logging.getLogger("ust.policy_store")
 POLICY_DIR = Path(__file__).resolve().parents[2] / "data" / "payer_policies"
 
 
-class OfflineClinicalEmbeddingFunction(EmbeddingFunction[Documents]):
+class OfflineClinicalEmbeddingFunction:
     """Deterministic 128-dim local feature-hashing embedding function (air-gapped safe)."""
 
     DIM = 128
@@ -36,6 +38,10 @@ class OfflineClinicalEmbeddingFunction(EmbeddingFunction[Documents]):
     def name() -> str:
         return "offline-clinical-hash-v1"
 
+    @staticmethod
+    def is_legacy() -> bool:
+        return False
+
     def get_config(self) -> dict[str, Any]:
         return {"dim": self.DIM}
 
@@ -43,8 +49,11 @@ class OfflineClinicalEmbeddingFunction(EmbeddingFunction[Documents]):
     def build_from_config(cls, config: dict[str, Any]) -> "OfflineClinicalEmbeddingFunction":
         return cls()
 
-    def __call__(self, input: Documents) -> Embeddings:
-        vectors: Embeddings = []
+    def embed_query(self, input: list[str]) -> list[list[float]]:
+        return self.__call__(input)
+
+    def __call__(self, input: list[str]) -> list[list[float]]:
+        vectors: list[list[float]] = []
         for doc in input:
             vec = [0.0] * self.DIM
             tokens = re.findall(r"[a-z0-9_.-]+", doc.lower())
@@ -60,19 +69,58 @@ class OfflineClinicalEmbeddingFunction(EmbeddingFunction[Documents]):
 
 
 class PolicyRAGStore:
-    """Ingests payer policy markdown docs into ChromaDB and serves ReBAC-filtered queries."""
+    """Ingests payer policy markdown docs into ChromaDB (with pure-Python VM fallback) and serves ReBAC queries."""
 
     def __init__(self, policy_dir: Path = POLICY_DIR) -> None:
         self.policy_dir = policy_dir
-        persist_dir = os.getenv("CHROMA_PERSIST_DIR", "./data/chroma_db")
-        Path(persist_dir).mkdir(parents=True, exist_ok=True)
-        self._client = chromadb.PersistentClient(path=persist_dir)
         self._embed_fn = OfflineClinicalEmbeddingFunction()
-        self._collection = self._client.get_or_create_collection(
-            name="payer_policies",
-            embedding_function=self._embed_fn,
-        )
         self._ingested = False
+        self._use_pure_python = os.getenv("USE_PURE_PYTHON_RAG", "false").lower() == "true"
+        self._memory_chunks: list[dict[str, Any]] = []
+        self._memory_vectors: list[list[float]] = []
+        self._client = None
+        self._collection = None
+
+        if not self._use_pure_python and self._probe_chromadb_safe():
+            try:
+                import chromadb
+                from chromadb.config import Settings
+
+                persist_dir = os.getenv("CHROMA_PERSIST_DIR", "./data/chroma_db")
+                Path(persist_dir).mkdir(parents=True, exist_ok=True)
+                self._client = chromadb.PersistentClient(
+                    path=persist_dir,
+                    settings=Settings(anonymized_telemetry=False),
+                )
+                self._collection = self._client.get_or_create_collection(
+                    name="payer_policies",
+                    embedding_function=self._embed_fn,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("ChromaDB initialization failed (%s); falling back to pure-Python vector store.", exc)
+                self._use_pure_python = True
+        else:
+            self._use_pure_python = True
+
+    @staticmethod
+    def _probe_chromadb_safe() -> bool:
+        """Probe ChromaDB upsert in a child process so native CPU/DLL crashes cannot kill uvicorn."""
+        probe_code = (
+            "import chromadb; from chromadb.config import Settings; "
+            "c = chromadb.EphemeralClient(settings=Settings(anonymized_telemetry=False)); "
+            "col = c.get_or_create_collection('vm_probe'); "
+            "col.upsert(ids=['1'], embeddings=[[0.1]*8], documents=['probe'])"
+        )
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-c", probe_code],
+                capture_output=True,
+                timeout=15,
+                check=False,
+            )
+            return proc.returncode == 0
+        except Exception:  # noqa: BLE001
+            return False
 
     def _parse_policy_file(self, path: Path) -> list[dict[str, Any]]:
         raw = path.read_text(encoding="utf-8")
@@ -112,9 +160,14 @@ class PolicyRAGStore:
             )
         return chunks
 
+    def _count(self) -> int:
+        if self._use_pure_python or self._collection is None:
+            return len(self._memory_chunks)
+        return self._collection.count()
+
     def ingest_policies(self, force: bool = False) -> int:
-        if self._ingested and not force and self._collection.count() > 0:
-            return self._collection.count()
+        if self._ingested and not force and self._count() > 0:
+            return self._count()
 
         all_chunks: list[dict[str, Any]] = []
         if self.policy_dir.exists():
@@ -122,20 +175,24 @@ class PolicyRAGStore:
                 all_chunks.extend(self._parse_policy_file(md_file))
 
         if all_chunks:
-            self._collection.upsert(
-                ids=[c["id"] for c in all_chunks],
-                documents=[c["text"] for c in all_chunks],
-                metadatas=[
-                    {
-                        "doc_id": c["doc_id"],
-                        "page": c["page"],
-                        "citation": c["citation"],
-                        "allowed_tiers_csv": ",".join(c["allowed_plan_tiers"]),
-                        "cpt_codes_csv": ",".join(c["cpt_codes"]),
-                    }
-                    for c in all_chunks
-                ],
-            )
+            if self._use_pure_python or self._collection is None:
+                self._memory_chunks = all_chunks
+                self._memory_vectors = self._embed_fn([c["text"] for c in all_chunks])
+            else:
+                self._collection.upsert(
+                    ids=[c["id"] for c in all_chunks],
+                    documents=[c["text"] for c in all_chunks],
+                    metadatas=[
+                        {
+                            "doc_id": c["doc_id"],
+                            "page": c["page"],
+                            "citation": c["citation"],
+                            "allowed_tiers_csv": ",".join(c["allowed_plan_tiers"]),
+                            "cpt_codes_csv": ",".join(c["cpt_codes"]),
+                        }
+                        for c in all_chunks
+                    ],
+                )
         self._ingested = True
         return len(all_chunks)
 
@@ -149,19 +206,38 @@ class PolicyRAGStore:
         top_k: int = 3,
     ) -> list[PolicyChunk]:
         self.ingest_policies()
-        total = self._collection.count()
+        total = self._count()
         if total == 0:
             return []
 
-        res = self._collection.query(
-            query_texts=[f"{' '.join(cpt_codes)} {claim_plan_tier} {query_text}"],
-            n_results=min(total, 10),
-            include=["documents", "metadatas", "distances"],
-        )
-
-        docs = res.get("documents", [[]])[0]
-        metas = res.get("metadatas", [[]])[0]
-        dists = res.get("distances", [[]])[0]
+        q_str = f"{' '.join(cpt_codes)} {claim_plan_tier} {query_text}"
+        if self._use_pure_python or self._collection is None:
+            q_vec = self._embed_fn([q_str])[0]
+            docs = [c["text"] for c in self._memory_chunks]
+            metas = [
+                {
+                    "doc_id": c["doc_id"],
+                    "page": c["page"],
+                    "citation": c["citation"],
+                    "allowed_tiers_csv": ",".join(c["allowed_plan_tiers"]),
+                    "cpt_codes_csv": ",".join(c["cpt_codes"]),
+                }
+                for c in self._memory_chunks
+            ]
+            # Cosine distance = 1 - dot_product (vectors are unit-normalized)
+            dists = [
+                max(0.0, 1.0 - sum(a * b for a, b in zip(q_vec, d_vec)))
+                for d_vec in self._memory_vectors
+            ]
+        else:
+            res = self._collection.query(
+                query_texts=[q_str],
+                n_results=min(total, 10),
+                include=["documents", "metadatas", "distances"],
+            )
+            docs = res.get("documents", [[]])[0]
+            metas = res.get("metadatas", [[]])[0]
+            dists = res.get("distances", [[]])[0]
 
         authorized_chunks: list[PolicyChunk] = []
         for raw_doc, meta, dist in zip(docs, metas, dists):
