@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "claims_db": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-postgres@0.6.2", "${CLAIMS_DB_READONLY_URL}"]
+    },
+    "policy_docs": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem@2025.8.21", "./data/payer_policies"]
+    }
+  }
+}

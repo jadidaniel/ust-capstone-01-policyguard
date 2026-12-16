@@ -1,0 +1,11 @@
+{
+  "resourceType": "Claim",
+  "id": "CLM-SYN-0001",
+  "payer": "payer-a",
+  "plan_tier": "Gold",
+  "priority": "routine",
+  "patient": {"id": "SYN-PT-0001", "name": "Test Patient Alpha", "mrn": "SYN-000123", "dob": "1970-01-01"},
+  "diagnosis": [{"diagnosisCodeableConcept": {"coding": [{"system": "http://hl7.org/fhir/sid/icd-10-cm", "code": "M54.50"}]}}],
+  "item": [{"productOrService": {"coding": [{"system": "http://www.ama-assn.org/go/cpt", "code": "72148"}]}}],
+  "clinical_notes": "Chronic low back pain, six weeks of physical therapy and NSAIDs without relief. Patient callback 555-010-0199."
+}

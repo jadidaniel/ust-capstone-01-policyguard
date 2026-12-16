@@ -1,0 +1,55 @@
+# Hardened prod stack: non-root, read-only FS, dropped caps, healthchecks, egress-restricted networks.
+# Only `api` joins the `egress` network (Anthropic API); ollama/postgres/ui sit on `internal` (no internet).
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp"]
+  restart: unless-stopped
+services:
+  nginx:
+    image: nginx:1.27-alpine
+    <<: *hardening
+    tmpfs: ["/tmp", "/var/cache/nginx", "/var/run"]
+    ports: ["443:443"]
+    volumes: ["./nginx/nginx.conf:/etc/nginx/nginx.conf:ro", "./nginx/certs:/etc/nginx/certs:ro"]
+    networks: [edge, internal]
+    depends_on: {api: {condition: service_healthy}}
+  api:
+    build: .
+    <<: *hardening
+    env_file: .env.prod
+    environment: {GUARDRAILS_MODE: FULL_PRODUCTION}
+    volumes: ["audit:/srv/data/audit"]
+    networks: [internal, egress]
+    depends_on: [ollama]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/healthz')"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+  ui:
+    build: .
+    <<: *hardening
+    command: streamlit run ui/app.py --server.port 8501 --server.address 0.0.0.0
+    environment: {API_URL: "http://api:8000"}
+    networks: [internal]
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes: ["ollama:/root/.ollama"]
+    networks: [internal]
+  postgres:
+    image: postgres:16
+    <<: *hardening
+    tmpfs: ["/tmp", "/var/run/postgresql"]
+    env_file: .env.prod
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    networks: [internal]
+networks:
+  edge: {}
+  internal: {internal: true}
+  egress: {}
+volumes: {audit: {}, ollama: {}, pgdata: {}}

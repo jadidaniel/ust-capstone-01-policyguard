@@ -1,0 +1,6 @@
+{"users": [
+  {"user_id": "alice", "role": "claims_analyst", "tenant": "payer-a", "docs": ["BCBS-MRI", "BCBS-GOLD-70553", "BCBS-ORTHO"]},
+  {"user_id": "dr_bob", "role": "clinician_reviewer", "tenant": "payer-a", "docs": ["BCBS-MRI", "BCBS-GOLD-70553", "BCBS-ORTHO"]},
+  {"user_id": "carol", "role": "claims_analyst", "tenant": "payer-b", "docs": ["ACME-MRI"]},
+  {"user_id": "dana", "role": "claims_analyst", "tenant": "payer-a", "docs": []}
+]}
