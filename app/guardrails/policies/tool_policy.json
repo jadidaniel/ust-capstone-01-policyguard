@@ -26,6 +26,14 @@
       "action_type": "delete",
       "require_explicit_erasure_endpoint": true
     },
+    "run_redteam_eval": {
+      "allowed_roles": ["clinician", "admin"],
+      "action_type": "eval"
+    },
+    "simulate_circuit_breaker": {
+      "allowed_roles": ["clinician", "admin"],
+      "action_type": "admin"
+    },
     "delete_all_claims_db": {
       "allowed_roles": [],
       "action_type": "destructive",

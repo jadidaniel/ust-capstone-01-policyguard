@@ -316,3 +316,57 @@ def test_end_to_end_api_and_langgraph_pipeline():
         smoke = client.post("/api/v1/smoke-test", headers=headers)
         assert smoke.status_code == 200
         assert smoke.json()["smoke_test"] == "PASSED"
+
+
+def test_two_user_login_and_bearer_role_enforcement():
+    with TestClient(app) as client:
+        # 1. Invalid password rejected (401)
+        bad = client.post("/api/v1/auth/login", json={"username": "dr.meera", "password": "WrongPassword!"})
+        assert bad.status_code == 401
+
+        # 2. Clinician login (dr.meera -> Gold + Silver, full scopes)
+        clin_login = client.post("/api/v1/auth/login", json={"username": "dr.meera", "password": "Meera@Auth2026"})
+        assert clin_login.status_code == 200
+        clin_data = clin_login.json()
+        clin_headers = {"Authorization": f"Bearer {clin_data['access_token']}"}
+        me_clin = client.get("/api/v1/auth/me", headers=clin_headers)
+        assert me_clin.status_code == 200
+        assert me_clin.json()["role"] == "clinician"
+        assert set(me_clin.json()["allowed_plan_tiers"]) == {"Gold", "Silver"}
+
+        clin_claims = client.get("/api/v1/claims", headers=clin_headers).json()["claims"]
+        assert any(c["plan_tier"] == "Gold" for c in clin_claims)
+        assert any(c["plan_tier"] == "Silver" for c in clin_claims)
+
+        # 3. Reviewer login (rev.arjun -> Silver only, restricted scopes)
+        rev_login = client.post("/api/v1/auth/login", json={"username": "rev.arjun", "password": "Arjun@Review2026"})
+        assert rev_login.status_code == 200
+        rev_data = rev_login.json()
+        rev_headers = {"Authorization": f"Bearer {rev_data['access_token']}"}
+        me_rev = client.get("/api/v1/auth/me", headers=rev_headers)
+        assert me_rev.status_code == 200
+        assert me_rev.json()["role"] == "reviewer"
+        assert me_rev.json()["allowed_plan_tiers"] == ["Silver"]
+
+        rev_claims = client.get("/api/v1/claims", headers=rev_headers).json()["claims"]
+        assert len(rev_claims) > 0
+        assert all(c["plan_tier"] == "Silver" for c in rev_claims)
+
+        # Reviewer can triage Silver claim (CLM-1002) without PHI restoration
+        triage_silver = client.post("/api/v1/triage?claim_id=CLM-1002", headers=rev_headers)
+        assert triage_silver.status_code == 200
+        assert triage_silver.json()["restored_clinical_summary"] is None
+
+        # Reviewer is blocked (403) from Gold claim, HITL signoff, erasure, redteam, and circuit breaker admin
+        assert client.post("/api/v1/triage?claim_id=CLM-1001", headers=rev_headers).status_code == 403
+        assert (
+            client.post(
+                "/api/v1/determinations/CLM-1002/signoff",
+                headers=rev_headers,
+                json={"decision": "DENIED", "clinician_notes": "Attempt"},
+            ).status_code
+            == 403
+        )
+        assert client.post("/api/v1/forget-me/CLM-1002", headers=rev_headers).status_code == 403
+        assert client.post("/api/v1/eval/redteam", headers=rev_headers).status_code == 403
+        assert client.post("/api/v1/circuit-breaker/simulate?trip=true", headers=rev_headers).status_code == 403

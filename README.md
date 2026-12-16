@@ -35,5 +35,11 @@ See [prerequisites.txt](prerequisites.txt) and [requirements.txt](requirements.t
    ```
    Or on Windows PowerShell run `./start_local.ps1`.
 
+## Demo User Accounts (OIDC Bearer Login)
+| Username | Password | Role | ReBAC Plan Tiers | Scoped Functionality |
+|---|---|---|---|---|
+| `dr.meera` | `Meera@Auth2026` | `clinician` | `Gold`, `Silver` | All claims, PHI restoration, Clinician HITL Sign-Off, Circuit Breaker, Red-Team Gate, DPDP Erasure |
+| `rev.arjun` | `Arjun@Review2026` | `reviewer` | `Silver` | `Silver` claims only, redacted view only, read-only guardrail & SIEM view |
+
 ## Docker Production Deployment
 See `docker-compose.yml` (local Postgres + Ollama + API + UI) and `docker-compose.prod.yml` (hardened non-root, egress-restricted, Nginx reverse proxy).

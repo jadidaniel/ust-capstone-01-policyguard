@@ -140,3 +140,28 @@ class AuthTokenResponse(BaseModel):
     user_id: str
     role: str
     allowed_plan_tiers: list[str]
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(..., min_length=2)
+    password: str = Field(..., min_length=4)
+
+
+class LoginResponse(BaseModel):
+    access_token: str
+    virtual_key: str
+    token_type: str = "Bearer"
+    username: str
+    display_name: str
+    role: str
+    allowed_plan_tiers: list[str]
+    scopes: list[str]
+
+
+class UserProfileResponse(BaseModel):
+    user_id: str
+    display_name: str
+    role: str
+    allowed_plan_tiers: list[str]
+    scopes: list[str]
+    auth_method: str

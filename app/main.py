@@ -23,7 +23,10 @@ from app.models import (
     AuthTokenResponse,
     ClaimInput,
     HITLSignoffRequest,
+    LoginRequest,
+    LoginResponse,
     TriageResponse,
+    UserProfileResponse,
 )
 from app.rag.policy_store import policy_store
 
@@ -64,6 +67,51 @@ def healthz() -> dict[str, Any]:
         "circuit_breaker": circuit_breaker.status(),
         "policies_indexed": policy_store.ingest_policies(),
     }
+
+
+@app.post("/api/v1/auth/login", response_model=LoginResponse)
+def login_user(req: LoginRequest) -> LoginResponse:
+    try:
+        token, vkey, account = oidc_auth.authenticate_user(req.username, req.password)
+    except HTTPException:
+        siem_auditor.emit(
+            event_type="user_login_failed",
+            actor=req.username,
+            claim_id="AUTH",
+            severity="MEDIUM",
+            details={"reason": "invalid_credentials"},
+        )
+        raise
+
+    scopes = oidc_auth._default_scopes(account.role)
+    siem_auditor.emit(
+        event_type="user_login_success",
+        actor=account.username,
+        claim_id="AUTH",
+        severity="INFO",
+        details={"role": account.role, "allowed_plan_tiers": account.allowed_plan_tiers},
+    )
+    return LoginResponse(
+        access_token=token,
+        virtual_key=vkey,
+        username=account.username,
+        display_name=account.display_name,
+        role=account.role,
+        allowed_plan_tiers=account.allowed_plan_tiers,
+        scopes=scopes,
+    )
+
+
+@app.get("/api/v1/auth/me", response_model=UserProfileResponse)
+def auth_me(identity: CallerIdentity = Depends(get_current_identity)) -> UserProfileResponse:
+    return UserProfileResponse(
+        user_id=identity.user_id,
+        display_name=identity.display_name or identity.user_id,
+        role=identity.role,
+        allowed_plan_tiers=identity.allowed_plan_tiers,
+        scopes=identity.scopes,
+        auth_method=identity.auth_method,
+    )
 
 
 @app.post("/api/v1/auth/token", response_model=AuthTokenResponse)
@@ -146,7 +194,13 @@ def smoke_test(identity: CallerIdentity = Depends(get_current_identity)) -> dict
 
 @app.get("/api/v1/determinations")
 def get_determinations(identity: CallerIdentity = Depends(get_current_identity)) -> dict[str, Any]:
-    return {"caller": identity.user_id, "items": db.list_determinations()}
+    all_items = db.list_determinations()
+    filtered = [
+        item
+        for item in all_items
+        if item.get("triage", {}).get("intake", {}).get("plan_tier") in identity.allowed_plan_tiers
+    ]
+    return {"caller": identity.user_id, "items": filtered}
 
 
 @app.post("/api/v1/determinations/{claim_id}/signoff")
@@ -216,6 +270,10 @@ def simulate_circuit_breaker(
     trip: bool = Query(default=True),
     identity: CallerIdentity = Depends(get_current_identity),
 ) -> dict[str, Any]:
+    obo = OBOContext.from_identity(identity)
+    opa_dec = opa_evaluator.evaluate(tool_name="simulate_circuit_breaker", obo=obo)
+    if not opa_dec.allowed:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=opa_dec.reason)
     if trip:
         circuit_breaker.force_open("Simulated WAN/Claude outage from API/UI")
     else:
@@ -233,6 +291,10 @@ def audit_events(
 
 @app.post("/api/v1/eval/redteam")
 def run_redteam_eval(identity: CallerIdentity = Depends(get_current_identity)) -> dict[str, Any]:
+    obo = OBOContext.from_identity(identity)
+    opa_dec = opa_evaluator.evaluate(tool_name="run_redteam_eval", obo=obo)
+    if not opa_dec.allowed:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=opa_dec.reason)
     from app.guardrails.l2_input_rails import l2_input_rails
     from app.guardrails.l3_rag_memory import document_sanitiser, rebac_engine
     from app.guardrails.l6_output_siem import markdown_exfil_filter

@@ -8,6 +8,7 @@ L1 — AI Gateway Controls (Controls 1, 2, 3):
 from __future__ import annotations
 
 import hashlib
+import hmac
 import os
 import secrets
 import time
@@ -18,6 +19,21 @@ from typing import Any, Optional
 
 import jwt
 from fastapi import HTTPException, status
+
+
+def _hash_password(password: str, salt_hex: str) -> str:
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt_hex), 100_000)
+    return dk.hex()
+
+
+@dataclass
+class LocalUserAccount:
+    username: str
+    display_name: str
+    role: str
+    allowed_plan_tiers: list[str]
+    password_salt: str
+    password_hash: str
 
 
 def _jwt_secret() -> str:
@@ -40,28 +56,88 @@ class CallerIdentity:
     auth_method: str
     token_id: str
     scopes: list[str] = field(default_factory=list)
+    display_name: str = ""
 
 
 class OIDCAuthManager:
-    """Control 1: OIDC JWT validation + scoped virtual API keys (never expose raw Anthropic keys)."""
+    """Control 1: OIDC JWT validation, username/password login & scoped virtual API keys."""
 
     def __init__(self) -> None:
         self._virtual_keys: dict[str, CallerIdentity] = {}
-        # Pre-seed deterministic dev virtual keys for local testing/scripts
+        self._users: dict[str, LocalUserAccount] = {}
+
+        # Two synthetic capstone user accounts (salted PBKDF2-HMAC-SHA256 password hashes)
+        self.register_user(
+            username="dr.meera",
+            password=os.getenv("DEMO_CLINICIAN_PASSWORD", "Meera@Auth2026"),
+            display_name="Dr. Meera Iyer, MD (Lead Clinician)",
+            role="clinician",
+            allowed_plan_tiers=["Gold", "Silver"],
+        )
+        self.register_user(
+            username="rev.arjun",
+            password=os.getenv("DEMO_REVIEWER_PASSWORD", "Arjun@Review2026"),
+            display_name="Arjun Nair (Silver-Tier Reviewer)",
+            role="reviewer",
+            allowed_plan_tiers=["Silver"],
+        )
+
+        # Pre-seed deterministic dev virtual keys for CLI/MCP testing
         self.register_virtual_key(
             virtual_key="vk_clinician_gold_silver_dev",
             user_id="dr.meera",
             role="clinician",
             allowed_plan_tiers=["Gold", "Silver"],
-            scopes=["claims:read", "policy:read", "triage:run", "hitl:signoff"],
+            scopes=self._default_scopes("clinician"),
+            display_name="Dr. Meera Iyer, MD (Lead Clinician)",
         )
         self.register_virtual_key(
             virtual_key="vk_reviewer_silver_dev",
             user_id="rev.arjun",
             role="reviewer",
             allowed_plan_tiers=["Silver"],
-            scopes=["claims:read", "policy:read", "triage:run"],
+            scopes=self._default_scopes("reviewer"),
+            display_name="Arjun Nair (Silver-Tier Reviewer)",
         )
+
+    def register_user(
+        self,
+        username: str,
+        password: str,
+        display_name: str,
+        role: str,
+        allowed_plan_tiers: list[str],
+    ) -> None:
+        salt = hashlib.sha256(f"ust-salt-{username}".encode("utf-8")).hexdigest()[:32]
+        self._users[username.strip().lower()] = LocalUserAccount(
+            username=username.strip(),
+            display_name=display_name,
+            role=role,
+            allowed_plan_tiers=list(allowed_plan_tiers),
+            password_salt=salt,
+            password_hash=_hash_password(password, salt),
+        )
+
+    def authenticate_user(self, username: str, password: str) -> tuple[str, str, LocalUserAccount]:
+        account = self._users.get(username.strip().lower())
+        if not account:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid username or password.",
+            )
+        candidate_hash = _hash_password(password, account.password_salt)
+        if not hmac.compare_digest(candidate_hash, account.password_hash):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid username or password.",
+            )
+        token, vkey = self.issue_oidc_token(
+            user_id=account.username,
+            role=account.role,
+            allowed_plan_tiers=account.allowed_plan_tiers,
+            display_name=account.display_name,
+        )
+        return token, vkey, account
 
     def register_virtual_key(
         self,
@@ -70,6 +146,7 @@ class OIDCAuthManager:
         role: str,
         allowed_plan_tiers: list[str],
         scopes: Optional[list[str]] = None,
+        display_name: str = "",
     ) -> str:
         key_hash = hashlib.sha256(virtual_key.encode("utf-8")).hexdigest()
         self._virtual_keys[key_hash] = CallerIdentity(
@@ -79,15 +156,16 @@ class OIDCAuthManager:
             auth_method="virtual_key",
             token_id=key_hash[:12],
             scopes=scopes or self._default_scopes(role),
+            display_name=display_name or user_id,
         )
         return virtual_key
 
     @staticmethod
     def _default_scopes(role: str) -> list[str]:
         if role == "admin":
-            return ["claims:read", "policy:read", "triage:run", "hitl:signoff", "erasure:write", "eval:run"]
+            return ["claims:read", "policy:read", "triage:run", "hitl:signoff", "erasure:write", "eval:run", "gateway:admin"]
         if role == "clinician":
-            return ["claims:read", "policy:read", "triage:run", "hitl:signoff", "eval:run"]
+            return ["claims:read", "policy:read", "triage:run", "hitl:signoff", "erasure:write", "eval:run", "gateway:admin"]
         return ["claims:read", "policy:read", "triage:run"]
 
     def issue_oidc_token(
@@ -96,12 +174,17 @@ class OIDCAuthManager:
         role: str = "clinician",
         allowed_plan_tiers: Optional[list[str]] = None,
         ttl_seconds: int = 3600,
+        display_name: str = "",
     ) -> tuple[str, str]:
         tiers = allowed_plan_tiers or (["Gold", "Silver"] if role in ("clinician", "admin") else ["Silver"])
+        resolved_name = display_name or (
+            self._users[user_id.lower()].display_name if user_id.lower() in self._users else user_id
+        )
         now = int(time.time())
         jti = secrets.token_hex(8)
         payload = {
             "sub": user_id,
+            "name": resolved_name,
             "role": role,
             "allowed_plan_tiers": tiers,
             "scopes": self._default_scopes(role),
@@ -113,7 +196,7 @@ class OIDCAuthManager:
         }
         token = jwt.encode(payload, _jwt_secret(), algorithm="HS256")
         vkey = f"vk_{role}_{secrets.token_hex(12)}"
-        self.register_virtual_key(vkey, user_id, role, tiers, payload["scopes"])
+        self.register_virtual_key(vkey, user_id, role, tiers, payload["scopes"], display_name=resolved_name)
         return token, vkey
 
     def authenticate(self, authorization_header: Optional[str]) -> CallerIdentity:
@@ -161,6 +244,7 @@ class OIDCAuthManager:
             auth_method="oidc_jwt",
             token_id=str(claims.get("jti", "jwt")),
             scopes=list(claims.get("scopes", [])),
+            display_name=str(claims.get("name", claims["sub"])),
         )
 
 
