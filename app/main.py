@@ -39,6 +39,11 @@ def bearer(authorization: str = Header(default="")) -> str:
     return authorization[7:]
 
 
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=128)
+
+
 class TriageRequest(BaseModel):
     claim: dict[str, Any]
 
@@ -63,6 +68,18 @@ def _guard(fn):
 @app.get("/healthz")
 def healthz() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.post("/api/v1/auth/login")
+def login(req: LoginRequest, svc: CopilotService = Depends(get_service)):
+    """Authenticate username/password and issue an OIDC Bearer token with role capabilities."""
+    return _guard(lambda: svc.login(req.username, req.password))
+
+
+@app.get("/api/v1/auth/me")
+def auth_me(token: str = Depends(bearer), svc: CopilotService = Depends(get_service)):
+    """Authenticate via Bearer token and return caller identity, tenant, ReBAC docs, and capabilities."""
+    return _guard(lambda: svc.get_profile(token))
 
 
 @app.post("/api/v1/triage")

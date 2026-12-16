@@ -6,6 +6,8 @@ An optional LangGraph build of the same three nodes is provided by ``build_graph
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
 import threading
@@ -19,7 +21,7 @@ from app.agents.intake import IntakeResult, run_intake
 from app.agents.policy_rag import run_policy_rag
 from app.guardrails.middleware import (
     AuditLog, GuardrailConfig, GuardrailContext, GuardrailPipeline, ReBACStore, TokenError,
-    issue_obo_token, jwt_verify, sha256_hex,
+    issue_obo_token, issue_oidc_token, jwt_verify, sha256_hex,
 )
 from app.rag.store import PolicyStore, load_policy_documents
 
@@ -41,6 +43,13 @@ class User:
     role: str
     tenant: str
     docs: list[str] = field(default_factory=list)
+    display_name: str = ""
+    password_salt: str = ""
+    password_hash: str = ""
+
+
+def _hash_password(password: str, salt_hex: str) -> str:
+    return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt_hex), 100_000).hex()
 
 
 def load_users(path: Path) -> dict[str, User]:
@@ -65,6 +74,52 @@ class CopilotService:
         self._lock = threading.Lock()
 
     # ---------------------------------------------------------------- gateway
+    @staticmethod
+    def capabilities_for(user: User) -> dict[str, Any]:
+        is_clinician = user.role == "clinician_reviewer"
+        return {
+            "can_triage": len(user.docs) > 0,
+            "can_signoff": is_clinician,
+            "can_smoke_test": True,
+            "allowed_docs": list(user.docs),
+        }
+
+    def login(self, username: str, password: str) -> dict[str, Any]:
+        user = self.users.get((username or "").strip())
+        if not user or not user.password_hash or not user.password_salt:
+            raise AuthError("invalid_credentials")
+        candidate = _hash_password(password or "", user.password_salt)
+        if not hmac.compare_digest(candidate, user.password_hash):
+            raise AuthError("invalid_credentials")
+        token = issue_oidc_token(
+            self.config.oidc_secret,
+            sub=user.user_id,
+            iss=self.config.oidc_issuer,
+            aud=self.config.oidc_audience,
+            ttl_s=3600,
+        )
+        return {
+            "access_token": token,
+            "token_type": "Bearer",
+            "user_id": user.user_id,
+            "display_name": user.display_name or user.user_id,
+            "role": user.role,
+            "tenant": user.tenant,
+            "allowed_docs": list(user.docs),
+            "capabilities": self.capabilities_for(user),
+        }
+
+    def get_profile(self, bearer: str) -> dict[str, Any]:
+        user = self.authenticate(bearer)
+        return {
+            "user_id": user.user_id,
+            "display_name": user.display_name or user.user_id,
+            "role": user.role,
+            "tenant": user.tenant,
+            "allowed_docs": list(user.docs),
+            "capabilities": self.capabilities_for(user),
+        }
+
     def authenticate(self, bearer: str) -> User:
         try:
             claims = jwt_verify(bearer, self.config.oidc_secret, aud=self.config.oidc_audience,

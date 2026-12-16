@@ -113,3 +113,56 @@ def test_prompt_demands_cited_sentences():
     from app.agents.clinician_brief import build_prompt
     p = build_prompt(run_intake(CLAIM))
     assert "EVERY sentence" in p and "[doc_id#page]" in p
+
+
+def test_two_user_login_and_bearer_role_functionality(monkeypatch):
+    from fastapi.testclient import TestClient
+    import app.main as main_mod
+
+    monkeypatch.setenv("DEMO_MODE", "1")
+    monkeypatch.setattr(main_mod, "_service", None)
+    client = TestClient(main_mod.app)
+
+    # 1. Invalid password rejected
+    assert client.post("/api/v1/auth/login", json={"username": "dr_bob", "password": "wrong"}).status_code == 401
+
+    # 2. Clinician login (dr_bob) -> Bearer token -> triage + signoff allowed
+    bob_login = client.post("/api/v1/auth/login", json={"username": "dr_bob", "password": "Bob@Clinician2026"})
+    assert bob_login.status_code == 200
+    bob_body = bob_login.json()
+    bob_headers = {"Authorization": f"Bearer {bob_body['access_token']}"}
+    assert bob_body["capabilities"]["can_signoff"] is True
+
+    me_bob = client.get("/api/v1/auth/me", headers=bob_headers)
+    assert me_bob.status_code == 200 and me_bob.json()["role"] == "clinician_reviewer"
+
+    tri_bob = client.post("/api/v1/triage", headers=bob_headers, json={"claim": CLAIM})
+    assert tri_bob.status_code == 200
+    claim_id = tri_bob.json()["claim_id"]
+
+    sign_bob = client.post(
+        "/api/v1/signoff",
+        headers=bob_headers,
+        json={"claim_id": claim_id, "decision": "approve", "rationale": "Confirmed policy criteria."},
+    )
+    assert sign_bob.status_code == 200 and sign_bob.json()["status"] == "FINAL_SIGNED"
+
+    # 3. Analyst login (alice) -> Bearer token -> triage allowed, signoff refused (403)
+    alice_login = client.post("/api/v1/auth/login", json={"username": "alice", "password": "Alice@Analyst2026"})
+    assert alice_login.status_code == 200
+    alice_body = alice_login.json()
+    alice_headers = {"Authorization": f"Bearer {alice_body['access_token']}"}
+    assert alice_body["capabilities"]["can_signoff"] is False
+
+    me_alice = client.get("/api/v1/auth/me", headers=alice_headers)
+    assert me_alice.status_code == 200 and me_alice.json()["role"] == "claims_analyst"
+
+    tri_alice = client.post("/api/v1/triage", headers=alice_headers, json={"claim": CLAIM})
+    assert tri_alice.status_code == 200
+
+    sign_alice = client.post(
+        "/api/v1/signoff",
+        headers=alice_headers,
+        json={"claim_id": claim_id, "decision": "approve", "rationale": "Analyst attempt"},
+    )
+    assert sign_alice.status_code == 403
