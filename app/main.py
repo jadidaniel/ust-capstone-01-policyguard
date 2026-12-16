@@ -9,6 +9,12 @@ from typing import Any
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
+try:
+    from dotenv import load_dotenv
+    load_dotenv(override=False)
+except ImportError:
+    pass
+
 from app.llm_router import LLMUnavailableError
 from app.service import AuthError, CopilotService, ForbiddenError
 
@@ -63,6 +69,17 @@ def _guard(fn):
         raise HTTPException(403, str(e))
     except LLMUnavailableError as e:  # both Claude and the Ollama fallback failed
         raise HTTPException(503, {"error": "llm_unavailable", "claude": e.primary_error, "ollama": e.fallback_error})
+
+
+@app.get("/")
+def root() -> dict[str, str]:
+    return {
+        "service": "PolicyGuard Prior-Auth Copilot",
+        "status": "ok",
+        "docs": "/docs",
+        "healthz": "/healthz",
+        "ui": "http://127.0.0.1:8501",
+    }
 
 
 @app.get("/healthz")
