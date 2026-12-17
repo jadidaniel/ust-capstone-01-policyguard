@@ -5,6 +5,11 @@ anthropic
 httpx
 streamlit
 duckdb
+pandas
+SQLAlchemy
+psycopg2-binary
+opentelemetry-api
+opentelemetry-sdk
 pytest
 python-dotenv
 chromadb

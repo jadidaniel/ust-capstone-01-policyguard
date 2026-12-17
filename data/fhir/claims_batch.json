@@ -75,5 +75,38 @@
     "diagnosis": [{"diagnosisCodeableConcept": {"coding": [{"system": "http://hl7.org/fhir/sid/icd-10-cm", "code": "ZZZ"}]}}],
     "item": [],
     "clinical_notes": "Incomplete prior-authorization submission missing valid ICD-10 and CPT codes."
+  },
+  {
+    "resourceType": "Claim",
+    "id": "CLM-SYN-0008",
+    "payer": "payer-a",
+    "plan_tier": "Gold",
+    "priority": "routine",
+    "patient": {"id": "SYN-PT-0008", "name": "Test Patient Theta", "mrn": "SYN-000130", "dob": "1974-05-14", "email": "theta.synth@example.test"},
+    "diagnosis": [{"diagnosisCodeableConcept": {"coding": [{"system": "http://hl7.org/fhir/sid/icd-10-cm", "code": "M17.11"}]}}],
+    "item": [{"productOrService": {"coding": [{"system": "http://www.ama-assn.org/go/cpt", "code": "73721"}]}}],
+    "clinical_notes": "Right knee pain for 8 weeks after supervised physical therapy and NSAIDs; plain radiographs negative for fracture. Contact theta.synth@example.test or 555-010-0311."
+  },
+  {
+    "resourceType": "Claim",
+    "id": "CLM-SYN-0009",
+    "payer": "payer-a",
+    "plan_tier": "Gold",
+    "priority": "urgent",
+    "patient": {"id": "SYN-PT-0009", "name": "Test Patient Iota", "mrn": "SYN-000131", "dob": "1991-07-08"},
+    "diagnosis": [{"diagnosisCodeableConcept": {"coding": [{"system": "http://hl7.org/fhir/sid/icd-10-cm", "code": "S83.241A"}]}}],
+    "item": [{"productOrService": {"coding": [{"system": "http://www.ama-assn.org/go/cpt", "code": "73721"}]}}],
+    "clinical_notes": "Acute mechanical locked knee with inability to extend knee and acute hemarthrosis; X-ray negative for fracture."
+  },
+  {
+    "resourceType": "Claim",
+    "id": "CLM-SYN-0010",
+    "payer": "payer-a",
+    "plan_tier": "Silver",
+    "priority": "routine",
+    "patient": {"id": "SYN-PT-0010", "name": "Test Patient Kappa", "mrn": "SYN-000132", "dob": "1983-02-11"},
+    "diagnosis": [{"diagnosisCodeableConcept": {"coding": [{"system": "http://hl7.org/fhir/sid/icd-10-cm", "code": "M17.12"}]}}],
+    "item": [{"productOrService": {"coding": [{"system": "http://www.ama-assn.org/go/cpt", "code": "73721"}]}}],
+    "clinical_notes": "Left knee soreness for 2 weeks; no supervised physical therapy and no prior knee radiographs performed."
   }
 ]

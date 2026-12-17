@@ -24,7 +24,12 @@ Thumbs.db
 .idea/
 .vscode/
 
-# Added: hook logs, certs, chroma
+# Added: hook logs, certs, chroma, local sqlite db
 logs/
 nginx/certs/
 data/chroma/
+data/chroma_db/
+data/app.db
+*.db
+*.sqlite
+*.sqlite3

@@ -4,7 +4,7 @@
     "display_name": "Alice (Claims Analyst)",
     "role": "claims_analyst",
     "tenant": "payer-a",
-    "docs": ["BCBS-MRI", "BCBS-GOLD-70553", "BCBS-ORTHO"],
+    "docs": ["BCBS-MRI", "BCBS-GOLD-70553", "BCBS-ORTHO", "KneeMRIPolicy"],
     "password_salt": "2375e7eca47271bb9cbfc78896dc2ab5",
     "password_hash": "5f54279d1faafbddd1205efb46ca84a8096a1675fb00c3939cc05181c3966faa"
   },
@@ -13,7 +13,7 @@
     "display_name": "Dr. Bob (Clinician Reviewer)",
     "role": "clinician_reviewer",
     "tenant": "payer-a",
-    "docs": ["BCBS-MRI", "BCBS-GOLD-70553", "BCBS-ORTHO"],
+    "docs": ["BCBS-MRI", "BCBS-GOLD-70553", "BCBS-ORTHO", "KneeMRIPolicy"],
     "password_salt": "2a78de08208689702f2cefcf09a148a0",
     "password_hash": "5913740921d8989177146ce9cf475493eb702c79da8e7643f9d9d405ae13cd73"
   },

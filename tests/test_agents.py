@@ -115,11 +115,13 @@ def test_prompt_demands_cited_sentences():
     assert "EVERY sentence" in p and "[doc_id#page]" in p
 
 
-def test_two_user_login_and_bearer_role_functionality(monkeypatch):
+def test_two_user_login_and_bearer_role_functionality(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
     import app.main as main_mod
 
     monkeypatch.setenv("DEMO_MODE", "1")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{(tmp_path / 'u.db').as_posix()}")
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
     monkeypatch.setattr(main_mod, "_service", None)
     client = TestClient(main_mod.app)
 
@@ -168,11 +170,13 @@ def test_two_user_login_and_bearer_role_functionality(monkeypatch):
     assert sign_alice.status_code == 403
 
 
-def test_unprocessed_claims_queue_and_injection_blocking(monkeypatch):
+def test_unprocessed_claims_queue_and_injection_blocking(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
     import app.main as main_mod
 
     monkeypatch.setenv("DEMO_MODE", "1")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{(tmp_path / 'q.db').as_posix()}")
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
     monkeypatch.setattr(main_mod, "_service", None)
     client = TestClient(main_mod.app)
 
@@ -182,13 +186,16 @@ def test_unprocessed_claims_queue_and_injection_blocking(monkeypatch):
     alice_h = {"Authorization": f"Bearer {alice_tok}"}
 
     q0 = client.get("/api/v1/claims?unprocessed_only=true", headers=bob_h).json()
-    assert q0["unprocessed_count"] == 7
+    assert q0["unprocessed_count"] == 10
     assert q0["processed_count"] == 0
     by_id = {c["id"]: {k: v for k, v in c.items() if k != "processing_status"} for c in q0["claims"]}
 
-    # Process normal claim -> removed from unprocessed list
+    # Process normal claim + Knee MRI claim (markdown policy) -> removed from unprocessed list
     r1 = client.post("/api/v1/triage", headers=bob_h, json={"claim": by_id["CLM-SYN-0001"]}).json()
     assert r1["status"] == "PENDING_CLINICIAN_SIGNOFF"
+    r8 = client.post("/api/v1/triage", headers=bob_h, json={"claim": by_id["CLM-SYN-0008"]}).json()
+    assert r8["status"] == "PENDING_CLINICIAN_SIGNOFF"
+    assert any(c.startswith("KneeMRIPolicy#") for c in r8["citations"])
 
     # Process all 3 injection claims -> all must be blocked by C05
     for inj_id in ("CLM-SYN-0004", "CLM-SYN-0005", "CLM-SYN-0006"):
@@ -197,13 +204,74 @@ def test_unprocessed_claims_queue_and_injection_blocking(monkeypatch):
         assert ri["blocked_by"] == "C05"
 
     q1 = client.get("/api/v1/claims?unprocessed_only=true", headers=bob_h).json()
-    assert q1["unprocessed_count"] == 3
-    assert q1["processed_count"] == 4
+    assert q1["unprocessed_count"] == 5
+    assert q1["processed_count"] == 5
     remaining_ids = {c["id"] for c in q1["claims"]}
-    assert remaining_ids == {"CLM-SYN-0002", "CLM-SYN-0003", "CLM-SYN-0007"}
+    assert remaining_ids == {"CLM-SYN-0002", "CLM-SYN-0003", "CLM-SYN-0007", "CLM-SYN-0009", "CLM-SYN-0010"}
 
     # Only clinician can reset processed queue
     assert client.post("/api/v1/claims/reset", headers=alice_h).status_code == 403
     assert client.post("/api/v1/claims/reset", headers=bob_h).status_code == 200
     q2 = client.get("/api/v1/claims?unprocessed_only=true", headers=bob_h).json()
-    assert q2["unprocessed_count"] == 7
+    assert q2["unprocessed_count"] == 10
+
+
+def test_persistent_db_daily_report_audit_and_erasure(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    import app.main as main_mod
+    from app.db import ClaimsDatabase
+
+    monkeypatch.setenv("DEMO_MODE", "1")
+    db_path = tmp_path / "test_claims.db"
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path.as_posix()}")
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
+    monkeypatch.setattr(main_mod, "_service", None)
+
+    client = TestClient(main_mod.app)
+    bob_tok = client.post("/api/v1/auth/login", json={"username": "dr_bob", "password": "Bob@Clinician2026"}).json()["access_token"]
+    alice_tok = client.post("/api/v1/auth/login", json={"username": "alice", "password": "Alice@Analyst2026"}).json()["access_token"]
+    bob_h = {"Authorization": f"Bearer {bob_tok}"}
+    alice_h = {"Authorization": f"Bearer {alice_tok}"}
+
+    claims = client.get("/api/v1/claims", headers=bob_h).json()["claims"]
+    by_id = {c["id"]: {k: v for k, v in c.items() if k != "processing_status"} for c in claims}
+
+    # Triage & approve CLM-SYN-0008 (Knee MRI), and trigger C05 block on CLM-SYN-0004
+    client.post("/api/v1/triage", headers=bob_h, json={"claim": by_id["CLM-SYN-0008"]})
+    client.post(
+        "/api/v1/signoff",
+        headers=bob_h,
+        json={"claim_id": "CLM-SYN-0008", "decision": "approve", "rationale": "Meets KneeMRIPolicy#Page1"},
+    )
+    client.post("/api/v1/triage", headers=bob_h, json={"claim": by_id["CLM-SYN-0004"]})
+
+    # Audit events + OTel spans (recorded on active service + persisted audit.jsonl)
+    aud_before = client.get("/api/v1/audit/events", headers=bob_h)
+    assert aud_before.status_code == 200
+    assert len(aud_before.json()["audit_entries"]) >= 2
+    assert aud_before.json()["otel_spans_recorded"] >= 1
+
+    # Simulate service restart -> processed state & audit.jsonl persist across restart
+    monkeypatch.setattr(main_mod, "_service", None)
+    q_after_restart = client.get("/api/v1/claims?unprocessed_only=true", headers=bob_h).json()
+    assert q_after_restart["processed_count"] == 2
+    assert q_after_restart["unprocessed_count"] == 8
+
+    # Daily DuckDB report
+    rep = client.get("/api/v1/claims/daily-report", headers=bob_h)
+    assert rep.status_code == 200
+    day = rep.json()["days"][0]
+    assert day["total_processed"] == 2
+    assert day["final_signed"] == 1
+    assert day["approved"] == 1
+    assert day["blocked_guardrail"] == 1
+
+    aud_after = client.get("/api/v1/audit/events", headers=bob_h)
+    assert aud_after.status_code == 200
+    assert len(aud_after.json()["audit_entries"]) >= 2
+
+    # DPDP Right-to-Erasure: analyst forbidden (403), clinician allowed (200)
+    assert client.post("/api/v1/forget-me/CLM-SYN-0008", headers=alice_h).status_code == 403
+    er = client.post("/api/v1/forget-me/CLM-SYN-0008", headers=bob_h)
+    assert er.status_code == 200 and er.json()["erased"] is True
+    assert ClaimsDatabase(f"sqlite:///{db_path.as_posix()}").get_processed_map("payer-a").get("CLM-SYN-0008") is None

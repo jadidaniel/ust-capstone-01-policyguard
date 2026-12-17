@@ -15,6 +15,19 @@ try:
 except ImportError:
     pass
 
+try:
+    from opentelemetry import trace
+    from opentelemetry.sdk.resources import Resource
+    from opentelemetry.sdk.trace import TracerProvider
+
+    if not isinstance(trace.get_tracer_provider(), TracerProvider):
+        trace.set_tracer_provider(
+            TracerProvider(resource=Resource.create({"service.name": "policyguard-priorauth-copilot"}))
+        )
+except Exception:  # noqa: BLE001
+    pass
+
+from app.db import ClaimsDatabase
 from app.llm_router import LLMUnavailableError
 from app.service import AuthError, CopilotService, ForbiddenError
 
@@ -35,7 +48,11 @@ def get_service() -> CopilotService:
         else:
             from app.llm_router import LLMRouter
             router = LLMRouter()
-        _service = CopilotService(router=router, audit_path=os.getenv("AUDIT_LOG_PATH", "data/audit/audit.jsonl"))
+        _service = CopilotService(
+            router=router,
+            audit_path=os.getenv("AUDIT_LOG_PATH", "data/audit/audit.jsonl"),
+            db=ClaimsDatabase(),
+        )
     return _service
 
 
@@ -109,10 +126,28 @@ def list_claims(
     return _guard(lambda: svc.list_claims(token, unprocessed_only=unprocessed_only))
 
 
+@app.get("/api/v1/claims/daily-report")
+def daily_report(token: str = Depends(bearer), svc: CopilotService = Depends(get_service)):
+    """Daily aggregated report of processed claims (DuckDB + persistent DB)."""
+    return _guard(lambda: svc.daily_report(token))
+
+
 @app.post("/api/v1/claims/reset")
 def reset_claims(token: str = Depends(bearer), svc: CopilotService = Depends(get_service)):
     """Reset processed claim tracking (clinician_reviewer only)."""
     return _guard(lambda: svc.reset_processed_claims(token))
+
+
+@app.post("/api/v1/forget-me/{subject_id}")
+def forget_me(subject_id: str, token: str = Depends(bearer), svc: CopilotService = Depends(get_service)):
+    """DPDP / GDPR right-to-erasure across C11 memory and persistent DB (clinician_reviewer only)."""
+    return _guard(lambda: svc.forget_subject(token, subject_id))
+
+
+@app.get("/api/v1/audit/events")
+def audit_events(limit: int = 50, token: str = Depends(bearer), svc: CopilotService = Depends(get_service)):
+    """Return content-free hash-chained audit entries, Sigma events, and OTel span count."""
+    return _guard(lambda: svc.get_audit_events(token, limit=limit))
 
 
 @app.post("/api/v1/triage")
