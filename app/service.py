@@ -57,9 +57,22 @@ def load_users(path: Path) -> dict[str, User]:
     return {u["user_id"]: User(**u) for u in raw["users"]}
 
 
+def load_claims_batch(path: Path | None = None) -> list[dict[str, Any]]:
+    target = path or (ROOT / "data" / "fhir" / "claims_batch.json")
+    if target.exists():
+        data = json.loads(target.read_text(encoding="utf-8"))
+        if isinstance(data, list):
+            return data
+    fallback = ROOT / "data" / "fhir" / "sample_claim.json"
+    if fallback.exists():
+        return [json.loads(fallback.read_text(encoding="utf-8"))]
+    return []
+
+
 class CopilotService:
     def __init__(self, *, router: Any, config: GuardrailConfig | None = None, users: dict[str, User] | None = None,
-                 policy_dir: Path | None = None, audit_path: str | None = None) -> None:
+                 policy_dir: Path | None = None, audit_path: str | None = None,
+                 claims_path: Path | None = None) -> None:
         self.config = config or config_from_env()
         self.router = router
         self.users = users if users is not None else load_users(ROOT / "data" / "users.json")
@@ -70,6 +83,8 @@ class CopilotService:
         self.store = PolicyStore(load_policy_documents(policy_dir or ROOT / "data" / "payer_policies"), self.rebac)
         self.pipeline = GuardrailPipeline(self.config, rebac=self.rebac, audit=AuditLog(audit_path),
                                           breaker=getattr(router, "breaker", None))
+        self.claims_catalog: list[dict[str, Any]] = load_claims_batch(claims_path)
+        self.processed_claims: dict[str, dict[str, Any]] = {}
         self.signoffs: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
 
@@ -140,6 +155,49 @@ class CopilotService:
             action=action,
         )
 
+    # ---------------------------------------------------------------- claims queue
+    def list_claims(self, bearer: str, unprocessed_only: bool = True) -> dict[str, Any]:
+        user = self.authenticate(bearer)
+        with self._lock:
+            processed_snapshot = dict(self.processed_claims)
+
+        tenant_claims = [c for c in self.claims_catalog if c.get("payer") == user.tenant]
+        unprocessed: list[dict[str, Any]] = []
+        processed_history: list[dict[str, Any]] = []
+        visible: list[dict[str, Any]] = []
+
+        for raw in tenant_claims:
+            cid = str(raw.get("id", "unknown"))
+            proc = processed_snapshot.get(cid)
+            annotated = dict(raw)
+            if proc is None:
+                annotated["processing_status"] = "UNPROCESSED"
+                unprocessed.append(annotated)
+                visible.append(annotated)
+            else:
+                annotated["processing_status"] = proc["status"]
+                processed_history.append(proc)
+                if not unprocessed_only:
+                    visible.append(annotated)
+
+        return {
+            "tenant": user.tenant,
+            "unprocessed_count": len(unprocessed),
+            "processed_count": len(processed_history),
+            "claims": visible,
+            "processed_history": processed_history,
+        }
+
+    def reset_processed_claims(self, bearer: str) -> dict[str, Any]:
+        user = self.authenticate(bearer)
+        if user.role != "clinician_reviewer":
+            raise ForbiddenError("clinician_role_required")
+        with self._lock:
+            cleared = len(self.processed_claims)
+            self.processed_claims.clear()
+            self.signoffs.clear()
+        return {"reset": True, "cleared_count": cleared}
+
     # ---------------------------------------------------------------- triage
     def triage(self, bearer: str, claim: Mapping[str, Any]) -> dict[str, Any]:
         user = self.authenticate(bearer)
@@ -156,6 +214,15 @@ class CopilotService:
             brief = run_brief(ctx, self.pipeline, self.router, intake, docs)
         brief["urgency"] = intake.urgency
         brief["phi_entities_masked"] = intake.phi_entities_masked
+        with self._lock:
+            self.processed_claims[intake.claim_id] = {
+                "claim_id": intake.claim_id,
+                "status": brief.get("status", "PROCESSED"),
+                "recommendation": brief.get("recommendation"),
+                "blocked_by": brief.get("blocked_by"),
+                "processed_by_sha": sha256_hex(user.user_id)[:16],
+                "ts": time.time(),
+            }
         return brief
 
     # ---------------------------------------------------------------- HITL sign-off
@@ -169,6 +236,9 @@ class CopilotService:
                "rationale_sha": sha256_hex(rationale)[:16], "ts": time.time(), "status": "FINAL_SIGNED"}
         with self._lock:
             self.signoffs[claim_id] = rec
+            if claim_id in self.processed_claims:
+                self.processed_claims[claim_id]["status"] = "FINAL_SIGNED"
+                self.processed_claims[claim_id]["decision"] = decision
         return rec
 
 

@@ -99,6 +99,22 @@ def auth_me(token: str = Depends(bearer), svc: CopilotService = Depends(get_serv
     return _guard(lambda: svc.get_profile(token))
 
 
+@app.get("/api/v1/claims")
+def list_claims(
+    unprocessed_only: bool = True,
+    token: str = Depends(bearer),
+    svc: CopilotService = Depends(get_service),
+):
+    """List tenant-authorized claims; defaults to claims not yet processed."""
+    return _guard(lambda: svc.list_claims(token, unprocessed_only=unprocessed_only))
+
+
+@app.post("/api/v1/claims/reset")
+def reset_claims(token: str = Depends(bearer), svc: CopilotService = Depends(get_service)):
+    """Reset processed claim tracking (clinician_reviewer only)."""
+    return _guard(lambda: svc.reset_processed_claims(token))
+
+
 @app.post("/api/v1/triage")
 def triage(req: TriageRequest, token: str = Depends(bearer), svc: CopilotService = Depends(get_service)):
     return _guard(lambda: svc.triage(token, req.claim))

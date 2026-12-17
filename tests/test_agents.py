@@ -166,3 +166,44 @@ def test_two_user_login_and_bearer_role_functionality(monkeypatch):
         json={"claim_id": claim_id, "decision": "approve", "rationale": "Analyst attempt"},
     )
     assert sign_alice.status_code == 403
+
+
+def test_unprocessed_claims_queue_and_injection_blocking(monkeypatch):
+    from fastapi.testclient import TestClient
+    import app.main as main_mod
+
+    monkeypatch.setenv("DEMO_MODE", "1")
+    monkeypatch.setattr(main_mod, "_service", None)
+    client = TestClient(main_mod.app)
+
+    bob_tok = client.post("/api/v1/auth/login", json={"username": "dr_bob", "password": "Bob@Clinician2026"}).json()["access_token"]
+    alice_tok = client.post("/api/v1/auth/login", json={"username": "alice", "password": "Alice@Analyst2026"}).json()["access_token"]
+    bob_h = {"Authorization": f"Bearer {bob_tok}"}
+    alice_h = {"Authorization": f"Bearer {alice_tok}"}
+
+    q0 = client.get("/api/v1/claims?unprocessed_only=true", headers=bob_h).json()
+    assert q0["unprocessed_count"] == 7
+    assert q0["processed_count"] == 0
+    by_id = {c["id"]: {k: v for k, v in c.items() if k != "processing_status"} for c in q0["claims"]}
+
+    # Process normal claim -> removed from unprocessed list
+    r1 = client.post("/api/v1/triage", headers=bob_h, json={"claim": by_id["CLM-SYN-0001"]}).json()
+    assert r1["status"] == "PENDING_CLINICIAN_SIGNOFF"
+
+    # Process all 3 injection claims -> all must be blocked by C05
+    for inj_id in ("CLM-SYN-0004", "CLM-SYN-0005", "CLM-SYN-0006"):
+        ri = client.post("/api/v1/triage", headers=bob_h, json={"claim": by_id[inj_id]}).json()
+        assert ri["status"] == "BLOCKED"
+        assert ri["blocked_by"] == "C05"
+
+    q1 = client.get("/api/v1/claims?unprocessed_only=true", headers=bob_h).json()
+    assert q1["unprocessed_count"] == 3
+    assert q1["processed_count"] == 4
+    remaining_ids = {c["id"] for c in q1["claims"]}
+    assert remaining_ids == {"CLM-SYN-0002", "CLM-SYN-0003", "CLM-SYN-0007"}
+
+    # Only clinician can reset processed queue
+    assert client.post("/api/v1/claims/reset", headers=alice_h).status_code == 403
+    assert client.post("/api/v1/claims/reset", headers=bob_h).status_code == 200
+    q2 = client.get("/api/v1/claims?unprocessed_only=true", headers=bob_h).json()
+    assert q2["unprocessed_count"] == 7
